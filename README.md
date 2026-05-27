@@ -103,5 +103,21 @@ for (i, frame) in enumerate(Stream(dev)):
         break
 ```
 
+Use `iter_frames()` when buffer metadata is needed:
+<!-- name="streaming-frames-with-metadata" -->
+```python
+from pyrav4l2 import Device, Stream
+
+dev = Device("/dev/video0")
+for frame in Stream(dev).iter_frames():
+    metadata = frame.metadata
+    print(
+        f"Frame {metadata.sequence}: "
+        f"{metadata.bytesused} bytes, "
+        f"timestamp {metadata.timestamp_us} us, "
+        f"flags 0x{metadata.flags:08x}"
+    )
+```
+
 # License
 [Apache 2.0](LICENSE)

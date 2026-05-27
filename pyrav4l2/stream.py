@@ -1,10 +1,59 @@
 from __future__ import annotations
+from dataclasses import dataclass
 from fcntl import ioctl
 import mmap
 from select import select
+from typing import Iterator
 
 from .device import Device
 from .v4l2 import *
+
+
+@dataclass(frozen=True)
+class StreamFrameMetadata:
+    """
+    Metadata copied from a dequeued V4L2 buffer.
+    """
+
+    buffer_index: int
+    bytesused: int
+    flags: int
+    field: int
+    sequence: int
+    timestamp_sec: int
+    timestamp_usec: int
+
+    @property
+    def timestamp_us(self) -> int:
+        return self.timestamp_sec * 1_000_000 + self.timestamp_usec
+
+    @property
+    def timestamp_type(self) -> int:
+        return self.flags & V4L2_BUF_FLAG_TIMESTAMP_MASK
+
+    @property
+    def timestamp_source(self) -> int:
+        return self.flags & V4L2_BUF_FLAG_TSTAMP_SRC_MASK
+
+    @property
+    def has_error(self) -> bool:
+        return bool(self.flags & V4L2_BUF_FLAG_ERROR)
+
+
+@dataclass(frozen=True)
+class StreamFrame:
+    """
+    Captured frame bytes and their V4L2 buffer metadata.
+    """
+
+    data: bytes
+    metadata: StreamFrameMetadata
+
+    def __bytes__(self) -> bytes:
+        return self.data
+
+    def __len__(self) -> int:
+        return len(self.data)
 
 
 class Stream:
@@ -31,9 +80,17 @@ class Stream:
 
         self._open()
 
-    def __iter__(self) -> bytes:
+    def __iter__(self) -> Iterator[bytes]:
         """
         Yields the captured frame every iteration
+        """
+
+        for frame in self.iter_frames():
+            yield frame.data
+
+    def iter_frames(self) -> Iterator[StreamFrame]:
+        """
+        Yields captured frames with V4L2 buffer metadata.
         """
 
         if self.f_cam.closed:
@@ -48,10 +105,22 @@ class Stream:
                 buf = self.buffers[0][0]
                 ioctl(self.f_cam, VIDIOC_DQBUF, buf)
 
-                frames = self.buffers[buf.index][1][:buf.bytesused]
+                metadata = StreamFrameMetadata(
+                    buffer_index=int(buf.index),
+                    bytesused=int(buf.bytesused),
+                    flags=int(buf.flags),
+                    field=int(buf.field),
+                    sequence=int(buf.sequence),
+                    timestamp_sec=int(buf.timestamp.tv_sec),
+                    timestamp_usec=int(buf.timestamp.tv_usec),
+                )
+                frame = StreamFrame(
+                    data=bytes(self.buffers[buf.index][1][:buf.bytesused]),
+                    metadata=metadata,
+                )
                 ioctl(self.f_cam, VIDIOC_QBUF, buf)
 
-                yield frames
+                yield frame
         finally:
             self._stop()
 
