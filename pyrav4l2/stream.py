@@ -1,9 +1,11 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from fcntl import ioctl
+import errno
+from fcntl import F_GETFL, F_SETFL, fcntl, ioctl
 import mmap
+import os
 from select import select
-from typing import Iterator
+from typing import Callable, Iterator
 
 from .device import Device
 from .v4l2 import *
@@ -88,7 +90,11 @@ class Stream:
         for frame in self.iter_frames():
             yield frame.data
 
-    def iter_frames(self) -> Iterator[StreamFrame]:
+    def iter_frames(
+        self,
+        stop_requested: Callable[[], bool] | None = None,
+        select_timeout: float | None = None,
+    ) -> Iterator[StreamFrame]:
         """
         Yields captured frames with V4L2 buffer metadata.
         """
@@ -96,14 +102,30 @@ class Stream:
         if self.f_cam.closed:
             self._open()
 
+        if stop_requested is not None and select_timeout is None:
+            select_timeout = 0.25
+
         ioctl(self.f_cam, VIDIOC_STREAMON,
               ctypes.c_int(V4L2_BUF_TYPE_VIDEO_CAPTURE))
-        select((self.f_cam, ), (), ())
 
         try:
             while True:
+                if stop_requested is not None and stop_requested():
+                    break
+
+                ready, _, _ = select((self.f_cam, ), (), (), select_timeout)
+                if not ready:
+                    continue
+                if stop_requested is not None and stop_requested():
+                    break
+
                 buf = self.buffers[0][0]
-                ioctl(self.f_cam, VIDIOC_DQBUF, buf)
+                try:
+                    ioctl(self.f_cam, VIDIOC_DQBUF, buf)
+                except OSError as exc:
+                    if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                        continue
+                    raise
 
                 metadata = StreamFrameMetadata(
                     buffer_index=int(buf.index),
@@ -126,6 +148,8 @@ class Stream:
 
     def _open(self):
         self.f_cam = open(self.device.path, "rb+", buffering=0)
+        flags = fcntl(self.f_cam.fileno(), F_GETFL)
+        fcntl(self.f_cam.fileno(), F_SETFL, flags | os.O_NONBLOCK)
 
         req = v4l2_requestbuffers()
         req.count = 4
